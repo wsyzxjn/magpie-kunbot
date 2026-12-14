@@ -6,7 +6,8 @@
 //                 speaks, and the full model spec (context window, max output,
 //                 cost, whether it reasons). All of it comes from
 //                 /configs/pi/models.json, the same file the site hands to pi
-//                 users, so it is the source of truth. A request goes to
+//                 users. The live route list fills gaps between rebuilds.
+//                 A request goes to
 //                 <base_url>/<route>/v1.
 //   proprietary   Claude, GPT and the rest, all on one gateway whose address the
 //                 proprietary feed states as its own `base_url`. A request goes
@@ -26,7 +27,7 @@
 // written here. A Base URL given at sign-in only rewrites model requests.
 
 const PROVIDER = "kunbot"
-const CLIENT = "magpie-kunbot/0.1.4"
+const CLIENT = "magpie-kunbot/0.1.5"
 
 // The status site: the one address the plugin knows. It serves the catalogs
 // and holds the balance session; the model gateway is a different host, and
@@ -105,12 +106,16 @@ const getJSON = async (url, init) => {
 // read back out of baseUrl so the key an agent types
 // (`kunbot/maid/deepseek-ai/DeepSeek-V4.1-Flash`) is the address the request
 // is sent to, and so two routes serving the same model id do not collide.
-function modelsFromCatalog(catalog) {
-  const providers = catalog?.providers ?? catalog
-  if (!providers || typeof providers !== "object") return null
-
+function modelsFromCatalog(catalog, openweight) {
+  const providers = catalog?.providers ?? catalog ?? {}
   const out = {}
-  for (const [pid, p] of Object.entries(providers)) {
+  const routes = Object.entries(providers)
+  // The status page can list a new chat model before pi publishes its specs.
+  // Only use the advertised ID here, leaving unknown capabilities at defaults.
+  for (const { slug, api, ids } of openweightRoutes(openweight, false)) {
+    routes.push([slug, { baseUrl: api, models: ids.map((id) => ({ id })) }])
+  }
+  for (const [pid, p] of routes) {
     // The catalog is pi's: `api` names the wire format. Every route the site
     // serves is OpenAI Chat Completions today; anything else is left to a
     // future revision of this plugin rather than guessed at.
@@ -125,6 +130,7 @@ function modelsFromCatalog(catalog) {
       // it is folded into the model key. The key is what an agent asks for;
       // `id` is what goes on the wire.
       const key = `${route}/${id}`
+      if (out[key]) continue
       const ctx = num(m?.contextWindow)
       const max = num(m?.maxTokens)
       const input = Array.isArray(m?.input) ? m.input : ["text"]
@@ -206,27 +212,33 @@ function imageIdsFromNote(note) {
     .filter(Boolean)
 }
 
-function imagesFromOpenweight(feed) {
+function* openweightRoutes(feed, image) {
   const base = String(feed?.base_url ?? "").replace(/\/+$/, "")
-  if (!base) return null
+  if (!base) return
 
-  const out = {}
   for (const route of Array.isArray(feed?.routes) ? feed.routes : []) {
-    if (String(route?.label ?? "").trim().toLowerCase() !== IMAGE_ROUTE_LABEL) continue
+    const isImage = String(route?.label ?? "").trim().toLowerCase() === IMAGE_ROUTE_LABEL
+    if (isImage !== image || route?.enabled === false) continue
     const slug = String(route?.slug ?? "").trim()
     if (!slug) continue
 
     const listed = (Array.isArray(route?.models) ? route.models : [])
+      .filter((m) => !m?.hidden)
       .map((m) => (typeof m === "string" ? m : m?.id))
-      .filter(Boolean)
-    const ids = listed.length ? listed : imageIdsFromNote(route?.note)
-    const usable = ids.filter((id) => !id.includes("?"))
+      .filter((id) => typeof id === "string" && id.trim())
+    const ids = image && !route.models?.length ? imageIdsFromNote(route.note) : listed
+    yield { slug, api: `${base}/${slug}/v1`, ids: ids.filter((id) => !id.includes("?")) }
+  }
+}
 
-    for (const id of usable) {
+function imagesFromOpenweight(feed) {
+  const out = {}
+  for (const { slug, api, ids } of openweightRoutes(feed, true)) {
+    for (const id of ids) {
       out[`${slug}/${id}`] = {
         name: id,
         id,
-        provider: { npm: "@ai-sdk/openai-compatible", api: `${base}/${slug}/v1` },
+        provider: { npm: "@ai-sdk/openai-compatible", api },
         modalities: { input: ["text"], output: ["image"] },
         reasoning: false,
         tool_call: false,
@@ -340,7 +352,7 @@ export const KunbotAntPlugin = async ({ client }) => {
       getJSON(ENDPOINTS.proprietary),
       getJSON(ENDPOINTS.openweight),
     ])
-    const models = catalog.status === "fulfilled" ? modelsFromCatalog(catalog.value) : null
+    const models = modelsFromCatalog(catalog.value, openweight.value)
     if (!models) throw new Error("the site's model catalog could not be read")
     const images = openweight.status === "fulfilled" ? imagesFromOpenweight(openweight.value) : null
     cache = {
@@ -502,8 +514,16 @@ export const KunbotAntPlugin = async ({ client }) => {
         const template = Object.values(provider.models ?? {})[0]
         const out = {}
         for (const [key, m] of Object.entries(cat.models)) {
+          const current = provider.models?.[key]
           out[key] = {
-            ...(template ?? {}),
+            ...current,
+            capabilities: {
+              ...current?.capabilities,
+              reasoning: m.reasoning,
+              toolcall: m.tool_call,
+              input: modalitiesOf(m.modalities.input),
+              output: modalitiesOf(["text"]),
+            },
             name: m.name,
             limit: m.limit,
             reasoning: m.reasoning,

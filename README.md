@@ -13,7 +13,7 @@ kunbot 的 [magpie](https://usemagpie.ai/docs/zh/plugins) 提供商插件。
 
 ## 功能特性
 
-- **动态读取站点模型目录**：从 `/configs/pi/models.json` 获取所有开源权重模型配置，包括线路 Base URL、协议、上下文大小、输出上限、费用及推理开关。无需硬编码，站点新增线路或调整限制会自动同步。
+- **动态读取站点模型目录**：优先使用 `/configs/pi/models.json` 的完整配置，按线路和模型 ID 从 `/api/openweight` 补充新上线的聊天模型。目录尚未收录时，插件默认按文本输入、200000 上下文处理，暂不声明推理档位、输出上限和价格。目录缓存 5 分钟，到期后下次读取时更新。
 - **按路线适配推理档位**：根据目录中的 `thinkingLevelMap` 精确提供该线路支持的推理强度（如 `low`、`high`、`max`），避免发送不支持的档位。
 - **自动发现图像线路**：读取 `/api/openweight`，把 `label` 为 `Image Generation` 的路由按备注中的 `Supported Model:` 加入图像模型，并声明为只输出图片；magpie 0.1.3423+ 会把它列入图像模型并通过插件的 `fetch` 请求该线路的 `/v1/images/generations`。
 - **支持专有模型**：当专有模型开放且 Key 拥有权限时自动加入模型列表；停运时自动回退为纯开源线路。
